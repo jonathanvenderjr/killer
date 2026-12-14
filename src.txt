@@ -1,0 +1,2060 @@
+--!strict
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+local function getGuiParent(): Instance
+	local ok, parent = pcall(function()
+		return gethui and gethui() or CoreGui
+	end)
+	if ok and parent then
+		return parent
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function createElement(className: string, props: { [string]: any }?, children: { Instance }?): Instance
+	local inst = Instance.new(className)
+	if props then
+		for k, v in pairs(props) do
+			if k == "Parent" then
+				continue
+			end
+			(inst :: any)[k] = v
+		end
+	end
+	if children then
+		for _, child in ipairs(children) do
+			child.Parent = inst
+		end
+	end
+	if props and props.Parent then
+		inst.Parent = props.Parent
+	end
+	return inst
+end
+
+local function tween(inst: Instance, timeSec: number, props: { [string]: any }, style: Enum.EasingStyle?, dir: Enum.EasingDirection?)
+	local info = TweenInfo.new(
+		timeSec,
+		style or Enum.EasingStyle.Quad,
+		dir or Enum.EasingDirection.Out
+	)
+	local tw = TweenService:Create(inst, info, props)
+	tw:Play()
+	return tw
+end
+
+export type ThemePalette = {
+	BackgroundColor: Color3,
+	MainColor: Color3,
+	AccentColor: Color3,
+	OutlineColor: Color3,
+	FontColor: Color3,
+	MutedColor: Color3,
+}
+
+local BuiltInThemes: { [string]: ThemePalette } = {
+	["Default"] = {
+		BackgroundColor = Color3.fromRGB(16, 16, 20),
+		MainColor = Color3.fromRGB(22, 22, 28),
+		AccentColor = Color3.fromRGB(115, 110, 255),
+		OutlineColor = Color3.fromRGB(42, 42, 54),
+		FontColor = Color3.fromRGB(238, 238, 245),
+		MutedColor = Color3.fromRGB(145, 145, 162),
+	},
+	["Tokyo Night"] = {
+		BackgroundColor = Color3.fromRGB(22, 22, 30),
+		MainColor = Color3.fromRGB(26, 27, 38),
+		AccentColor = Color3.fromRGB(122, 162, 247),
+		OutlineColor = Color3.fromRGB(59, 66, 97),
+		FontColor = Color3.fromRGB(192, 202, 245),
+		MutedColor = Color3.fromRGB(120, 128, 168),
+	},
+	["Nord"] = {
+		BackgroundColor = Color3.fromRGB(36, 41, 51),
+		MainColor = Color3.fromRGB(46, 52, 64),
+		AccentColor = Color3.fromRGB(136, 192, 208),
+		OutlineColor = Color3.fromRGB(67, 76, 94),
+		FontColor = Color3.fromRGB(236, 239, 244),
+		MutedColor = Color3.fromRGB(150, 160, 178),
+	},
+	["Skeet"] = {
+		BackgroundColor = Color3.fromRGB(12, 12, 12),
+		MainColor = Color3.fromRGB(18, 18, 18),
+		AccentColor = Color3.fromRGB(155, 215, 45),
+		OutlineColor = Color3.fromRGB(48, 48, 48),
+		FontColor = Color3.fromRGB(240, 240, 240),
+		MutedColor = Color3.fromRGB(140, 140, 140),
+	},
+	["Fatality"] = {
+		BackgroundColor = Color3.fromRGB(20, 14, 24),
+		MainColor = Color3.fromRGB(28, 20, 34),
+		AccentColor = Color3.fromRGB(235, 55, 115),
+		OutlineColor = Color3.fromRGB(58, 40, 68),
+		FontColor = Color3.fromRGB(245, 240, 250),
+		MutedColor = Color3.fromRGB(155, 140, 170),
+	},
+	["Neverlose"] = {
+		BackgroundColor = Color3.fromRGB(9, 14, 24),
+		MainColor = Color3.fromRGB(13, 21, 35),
+		AccentColor = Color3.fromRGB(35, 165, 235),
+		OutlineColor = Color3.fromRGB(28, 42, 64),
+		FontColor = Color3.fromRGB(232, 240, 250),
+		MutedColor = Color3.fromRGB(125, 145, 175),
+	},
+}
+
+local function hasFileApi(): boolean
+	return typeof(writefile) == "function"
+		and typeof(readfile) == "function"
+		and typeof(isfile) == "function"
+		and typeof(makefolder) == "function"
+		and typeof(isfolder) == "function"
+end
+
+local function ensureFolder(path: string)
+	if not hasFileApi() then
+		return
+	end
+	if not isfolder(path) then
+		pcall(makefolder, path)
+	end
+end
+
+local function serializeColor(c: Color3): { number }
+	return { c.R, c.G, c.B }
+end
+
+local function deserializeColor(t: any): Color3?
+	if typeof(t) == "table" and #t >= 3 then
+		return Color3.new(tonumber(t[1]) or 1, tonumber(t[2]) or 1, tonumber(t[3]) or 1)
+	end
+	return nil
+end
+
+local Library = {}
+Library.__index = Library
+
+Library.Toggles = {} :: { [string]: any }
+Library.Options = {} :: { [string]: any }
+Library.Theme = table.clone(BuiltInThemes.Default)
+Library.CurrentThemeName = "Default"
+Library.ToggleKeybind = Enum.KeyCode.RightShift
+Library.Folder = "LinoriaMobileGitHubUI"
+
+function Library:IsMobileView(): boolean
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	return UserInputService.TouchEnabled or vp.X < 760
+end
+
+function Library:ApplyTheme(themeNameOrPalette: string | ThemePalette)
+	local palette: ThemePalette?
+	if typeof(themeNameOrPalette) == "string" then
+		palette = BuiltInThemes[themeNameOrPalette]
+		if palette then
+			self.CurrentThemeName = themeNameOrPalette
+		end
+	else
+		palette = themeNameOrPalette
+	end
+	if not palette then
+		return
+	end
+
+	for k, v in pairs(palette) do
+		(self.Theme :: any)[k] = v
+	end
+
+	for _, fn in ipairs(self._themeListeners or {}) do
+		pcall(fn, self.Theme)
+	end
+end
+
+function Library:OnThemeChanged(fn: (ThemePalette) -> ())
+	self._themeListeners = self._themeListeners or {}
+	table.insert(self._themeListeners, fn)
+	fn(self.Theme)
+end
+
+function Library:Notify(title: string, description: string?, duration: number?)
+	local dur = duration or 3.2
+	local holder = self._notifHolder
+	if not holder then
+		return
+	end
+
+	local mobile = self:IsMobileView()
+	local card = createElement("Frame", {
+		Size = UDim2.new(1, 0, 0, mobile and 62 or 56),
+		BackgroundColor3 = self.Theme.MainColor,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		Parent = holder,
+	}, {
+		createElement("UICorner", { CornerRadius = UDim.new(0, 8) }),
+		createElement("UIStroke", { Color = self.Theme.OutlineColor, Thickness = 1 }),
+		createElement("Frame", {
+			Size = UDim2.new(0, 4, 1, 0),
+			BackgroundColor3 = self.Theme.AccentColor,
+			BorderSizePixel = 0,
+		}),
+		createElement("TextLabel", {
+			Position = UDim2.new(0, 14, 0, 8),
+			Size = UDim2.new(1, -22, 0, 18),
+			BackgroundTransparency = 1,
+			Text = title,
+			TextColor3 = self.Theme.FontColor,
+			Font = Enum.Font.GothamBold,
+			TextSize = mobile and 14 or 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}),
+		createElement("TextLabel", {
+			Position = UDim2.new(0, 14, 0, 27),
+			Size = UDim2.new(1, -22, 0, 26),
+			BackgroundTransparency = 1,
+			Text = description or "",
+			TextColor3 = self.Theme.MutedColor,
+			Font = Enum.Font.Gotham,
+			TextSize = mobile and 12 or 11,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		}),
+	}) :: Frame
+
+	local bar = createElement("Frame", {
+		Position = UDim2.new(0, 4, 1, -2),
+		Size = UDim2.new(1, -4, 0, 2),
+		BackgroundColor3 = self.Theme.AccentColor,
+		BorderSizePixel = 0,
+		Parent = card,
+	}) :: Frame
+
+	tween(bar, dur, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+
+	task.delay(dur, function()
+		if card and card.Parent then
+			tween(card, 0.22, { BackgroundTransparency = 1 })
+			task.wait(0.22)
+			if card and card.Parent then
+				card:Destroy()
+			end
+		end
+	end)
+end
+
+function Library:SetWatermark(text: string?)
+	if not self._watermark then
+		return
+	end
+	if not text or text == "" then
+		self._watermark.Visible = false
+		return
+	end
+	self._watermark.Visible = true
+	local lbl = self._watermark:FindFirstChild("WatermarkLabel") :: TextLabel?
+	if lbl then
+		lbl.Text = text
+	end
+end
+
+function Library:SetVisible(state: boolean)
+	if self._mainWindow then
+		self._mainWindow.Visible = state
+	end
+	if self._mobileToggle then
+		self._mobileToggle.Text = state and "HIDE UI" or "OPEN UI"
+		self._mobileToggle.Visible = true
+	end
+end
+
+function Library:Toggle()
+	if self._mainWindow then
+		self:SetVisible(not self._mainWindow.Visible)
+	end
+end
+
+function Library:CreateWindow(config: {
+	Title: string?,
+	Subtitle: string?,
+	Size: UDim2?,
+	Position: UDim2?,
+	ToggleKeybind: Enum.KeyCode?,
+	Theme: string?,
+}?)
+	local cfg = config or {}
+	if cfg.Theme then
+		self:ApplyTheme(cfg.Theme)
+	end
+	if cfg.ToggleKeybind then
+		self.ToggleKeybind = cfg.ToggleKeybind
+	end
+
+	self._themeListeners = {}
+	self._connections = {} :: { RBXScriptConnection }
+
+	local mobile = self:IsMobileView()
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+
+	local gui = createElement("ScreenGui", {
+		Name = "LinoriaMobileUI_ScreenGui",
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		DisplayOrder = 500,
+		Parent = getGuiParent(),
+	}) :: ScreenGui
+	self._gui = gui
+
+	-- Notification Stack
+	local notifHolder = createElement("Frame", {
+		Name = "Notifications",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -12, 1, mobile and -64 or -16),
+		Size = UDim2.new(0, mobile and math.min(vp.X - 24, 320) or 290, 0.5, 0),
+		BackgroundTransparency = 1,
+		Parent = gui,
+	}, {
+		createElement("UIListLayout", {
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			VerticalAlignment = Enum.VerticalAlignment.Bottom,
+			Padding = UDim.new(0, 8),
+		}),
+	}) :: Frame
+	self._notifHolder = notifHolder
+
+	-- Watermark
+	local watermark = createElement("Frame", {
+		Name = "Watermark",
+		Position = UDim2.new(0, 12, 0, 10),
+		Size = UDim2.new(0, mobile and 220 or 260, 0, mobile and 32 or 28),
+		BackgroundColor3 = self.Theme.MainColor,
+		BorderSizePixel = 0,
+		Visible = false,
+		Parent = gui,
+	}, {
+		createElement("UICorner", { CornerRadius = UDim.new(0, 6) }),
+		createElement("UIStroke", { Color = self.Theme.OutlineColor, Thickness = 1 }),
+		createElement("Frame", {
+			Size = UDim2.new(0, 3, 1, 0),
+			BackgroundColor3 = self.Theme.AccentColor,
+			BorderSizePixel = 0,
+		}),
+		createElement("TextLabel", {
+			Name = "WatermarkLabel",
+			Position = UDim2.new(0, 10, 0, 0),
+			Size = UDim2.new(1, -16, 1, 0),
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = self.Theme.FontColor,
+			Font = Enum.Font.GothamMedium,
+			TextSize = mobile and 12 or 11,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}),
+	}) :: Frame
+	self._watermark = watermark
+
+	-- Floating Mobile Toggle Pill (always accessible on mobile/touch)
+	local mobileBtn = createElement("TextButton", {
+		Name = "MobileTogglePill",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 10),
+		Size = UDim2.new(0, 92, 0, 36),
+		BackgroundColor3 = self.Theme.MainColor,
+		Text = "HIDE UI",
+		TextColor3 = self.Theme.FontColor,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		Visible = mobile or UserInputService.TouchEnabled,
+		ZIndex = 30,
+		Parent = gui,
+	}, {
+		createElement("UICorner", { CornerRadius = UDim.new(0, 8) }),
+		createElement("UIStroke", { Color = self.Theme.AccentColor, Thickness = 1.4 }),
+	}) :: TextButton
+	self._mobileToggle = mobileBtn
+
+	mobileBtn.MouseButton1Click:Connect(function()
+		self:Toggle()
+	end)
+
+	-- Main Window sizing adapted for mobile vs desktop
+	local defaultMobileW = math.clamp(vp.X - 24, 320, 560)
+	local defaultMobileH = math.clamp(vp.Y - 96, 300, 460)
+	local winSize = cfg.Size or (mobile and UDim2.fromOffset(defaultMobileW, defaultMobileH) or UDim2.fromOffset(660, 450))
+	local winPos = cfg.Position or UDim2.new(0.5, -winSize.X.Offset / 2, 0.5, -winSize.Y.Offset / 2)
+
+	local mainWindow = createElement("Frame", {
+		Name = "MainWindow",
+		Position = winPos,
+		Size = winSize,
+		BackgroundColor3 = self.Theme.BackgroundColor,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		Parent = gui,
+	}, {
+		createElement("UICorner", { CornerRadius = UDim.new(0, 10) }),
+		createElement("UIStroke", { Color = self.Theme.OutlineColor, Thickness = 1.2 }),
+	}) :: Frame
+	self._mainWindow = mainWindow
+
+	-- Top Header
+	local headerHeight = mobile and 48 or 42
+	local header = createElement("Frame", {
+		Name = "Header",
+		Size = UDim2.new(1, 0, 0, headerHeight),
+		BackgroundColor3 = self.Theme.MainColor,
+		BorderSizePixel = 0,
+		Parent = mainWindow,
+	}, {
+		createElement("Frame", {
+			Position = UDim2.new(0, 0, 1, -1),
+			Size = UDim2.new(1, 0, 0, 1),
+			BackgroundColor3 = self.Theme.OutlineColor,
+			BorderSizePixel = 0,
+		}),
+	}) :: Frame
+
+	local titleLabel = createElement("TextLabel", {
+		Position = UDim2.new(0, 14, 0, mobile and 6 or 4),
+		Size = UDim2.new(0.7, 0, 0, 18),
+		BackgroundTransparency = 1,
+		Text = cfg.Title or "Linoria Mobile UI",
+		TextColor3 = self.Theme.FontColor,
+		Font = Enum.Font.GothamBold,
+		TextSize = mobile and 15 or 14,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = header,
+	}) :: TextLabel
+
+	local subtitleLabel = createElement("TextLabel", {
+		Position = UDim2.new(0, 14, 0, mobile and 25 or 22),
+		Size = UDim2.new(0.7, 0, 0, 15),
+		BackgroundTransparency = 1,
+		Text = cfg.Subtitle or (mobile and "Touch Optimized" or "Desktop & Mobile UI"),
+		TextColor3 = self.Theme.MutedColor,
+		Font = Enum.Font.Gotham,
+		TextSize = mobile and 12 or 11,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = header,
+	}) :: TextLabel
+
+	local minimizeBtn = createElement("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0),
+		Size = UDim2.new(0, mobile and 34 or 26, 0, mobile and 30 or 24),
+		BackgroundColor3 = self.Theme.BackgroundColor,
+		Text = "-",
+		TextColor3 = self.Theme.FontColor,
+		Font = Enum.Font.GothamBold,
+		TextSize = 15,
+		Parent = header,
+	}, {
+		createElement("UICorner", { CornerRadius = UDim.new(0, 6) }),
+		createElement("UIStroke", { Color = self.Theme.OutlineColor, Thickness = 1 }),
+	}) :: TextButton
+
+	local minimized = false
+	local savedHeight = winSize.Y.Offset
+	minimizeBtn.MouseButton1Click:Connect(function()
+		minimized = not minimized
+		if minimized then
+			savedHeight = mainWindow.Size.Y.Offset
+			tween(mainWindow, 0.18, { Size = UDim2.new(mainWindow.Size.X.Scale, mainWindow.Size.X.Offset, 0, headerHeight) })
+			minimizeBtn.Text = "+"
+		else
+			tween(mainWindow, 0.18, { Size = UDim2.new(mainWindow.Size.X.Scale, mainWindow.Size.X.Offset, 0, savedHeight) })
+			minimizeBtn.Text = "-"
+		end
+	end)
+
+	-- Touch + Mouse Dragging
+	do
+		local dragging = false
+		local dragStart = Vector2.zero
+		local startPos = UDim2.new()
+
+		header.InputBegan:Connect(function(input: InputObject)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = Vector2.new(input.Position.X, input.Position.Y)
+				startPos = mainWindow.Position
+
+				input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End then
+						dragging = false
+					end
+				end)
+			end
+		end)
+
+		table.insert(self._connections, UserInputService.InputChanged:Connect(function(input: InputObject)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+				mainWindow.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end))
+	end
+
+	-- Resize Grip
+	local resizeGrip = createElement("TextButton", {
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -2, 1, -2),
+		Size = UDim2.new(0, mobile and 24 or 16, 0, mobile and 24 or 16),
+		BackgroundTransparency = 1,
+		Text = "◢",
+		TextColor3 = self.Theme.MutedColor,
+		Font = Enum.Font.Gotham,
+		TextSize = mobile and 14 or 11,
+		Parent = mainWindow,
+	}) :: TextButton
+
+	do
+		local resizing = false
+		local resizeStart = Vector2.zero
+		local startSize = Vector2.new()
+
+		resizeGrip.InputBegan:Connect(function(input: InputObject)
+			if minimized then
+				return
+			end
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				resizing = true
+				resizeStart = Vector2.new(input.Position.X, input.Position.Y)
+				startSize = Vector2.new(mainWindow.Size.X.Offset, mainWindow.Size.Y.Offset)
+
+				input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End then
+						resizing = false
+					end
+				end)
+			end
+		end)
+
+		table.insert(self._connections, UserInputService.InputChanged:Connect(function(input: InputObject)
+			if resizing and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				local delta = Vector2.new(input.Position.X, input.Position.Y) - resizeStart
+				local newW = math.clamp(startSize.X + delta.X, 310, 1200)
+				local newH = math.clamp(startSize.Y + delta.Y, 260, 900)
+				mainWindow.Size = UDim2.new(0, newW, 0, newH)
+			end
+		end))
+	end
+
+	-- Body + Navigation (Horizontal tab bar on mobile, sidebar on wide screens)
+	local body = createElement("Frame", {
+		Name = "Body",
+		Position = UDim2.new(0, 0, 0, headerHeight),
+		Size = UDim2.new(1, 0, 1, -headerHeight),
+		BackgroundTransparency = 1,
+		Parent = mainWindow,
+	}) :: Frame
+
+	local navHolder: Frame
+	local pageArea: Frame
+	local searchBox: TextBox
+	local tabList: GuiObject
+
+	if mobile then
+		local topNavHeight = 76
+		navHolder = createElement("Frame", {
+			Name = "MobileNav",
+			Size = UDim2.new(1, 0, 0, topNavHeight),
+			BackgroundColor3 = self.Theme.MainColor,
+			BorderSizePixel = 0,
+			Parent = body,
+		}, {
+			createElement("Frame", {
+				Position = UDim2.new(0, 0, 1, -1),
+				Size = UDim2.new(1, 0, 0, 1),
+				BackgroundColor3 = self.Theme.OutlineColor,
+				BorderSizePixel = 0,
+			}),
+		}) :: Frame
+
+		searchBox = createElement("TextBox", {
+			Name = "SearchBox",
+			Position = UDim2.new(0, 8, 0, 6),
+			Size = UDim2.new(1, -16, 0, 30),
+			BackgroundColor3 = self.Theme.BackgroundColor,
+			Text = "",
+			PlaceholderText = "Search features...",
+			PlaceholderColor3 = self.Theme.MutedColor,
+			TextColor3 = self.Theme.FontColor,
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			ClearTextOnFocus = false,
+			Parent = navHolder,
+		}, {
+			createElement("UICorner", { CornerRadius = UDim.new(0, 6) }),
+			createElement("UIStroke", { Color = self.Theme.OutlineColor, Thickness = 1 }),
+		}) :: TextBox
+
+		tabList = createElement("ScrollingFrame", {
+			Name = "TabStrip",
+			Position = UDim2.new(0, 0, 0, 40),
+			Size = UDim2.new(1, 0, 0, 34),
+			BackgroundTransparency = 1,
+			ScrollBarThickness = 0,
+			ScrollingDirection = Enum.ScrollingDirection.X,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.X,
+			Parent = navHolder,
+		}, {
+			createElement("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, 6),
+			}),
+			createElement("UIPadding", {
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
+			}),
+		}) :: ScrollingFrame
+
+		pageArea = createElement("Frame", {
+			Name = "PageArea",
+			Position = UDim2.new(0, 0, 0, topNavHeight),
+			Size = UDim2.new(1, 0, 1, -topNavHeight),
+			BackgroundTransparency = 1,
+			Parent = body,
+		}) :: Frame
+	else
+		local sidebarWidth = 164
+		navHolder = createElement("Frame", {
+			Name = "Sidebar",
+			Size = UDim2.new(0, sidebarWidth, 1, 0),
+			BackgroundColor3 = self.Theme.MainColor,
+			BorderSizePixel = 0,
+			Parent = body,
+		}, {
+			createElement("Frame", {
+				Position = UDim2.new(1, -1, 0, 0),
+				Size = UDim2.new(0, 1, 1, 0),
+				BackgroundColor3 = self.Theme.OutlineColor,
+				BorderSizePixel = 0,
+			}),
+		}) :: Frame
+
+		searchBox = createElement("TextBox", {
+			Name = "SearchBox",
+			Position = UDim2.new(0, 8, 0, 8),
+			Size = UDim2.new(1, -16, 0, 28),
+			BackgroundColor3 = self.Theme.BackgroundColor,
+			Text = "",
+			PlaceholderText = "Search options...",
+			PlaceholderColor3 = self.Theme.MutedColor,
+			TextColor3 = self.Theme.FontColor,
+			Font = Enum.Font.Gotham,
+			TextSize = 11,
+			ClearTextOnFocus = false,
+			Parent = navHolder,
+		}, {
+			createElement("UICorner", { CornerRadius = UDim.new(0, 5) }),
+			createElement("UIStroke", { Color = self.Theme.OutlineColor, Thickness = 1 }),
+		}) :: TextBox
+
+		tabList = createElement("ScrollingFrame", {
+			Name = "TabList",
+			Position = UDim2.new(0, 0, 0, 44),
+			Size = UDim2.new(1, 0, 1, -44),
+			BackgroundTransparency = 1,
+			ScrollBarThickness = 2,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			Parent = navHolder,
+		}, {
+			createElement("UIListLayout", {
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, 5),
+			}),
+			createElement("UIPadding", {
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
+				PaddingTop = UDim.new(0, 2),
+				PaddingBottom = UDim.new(0, 8),
+			}),
+		}) :: ScrollingFrame
+
+		pageArea = createElement("Frame", {
+			Name = "PageArea",
+			Position = UDim2.new(0, sidebarWidth, 0, 0),
+			Size = UDim2.new(1, -sidebarWidth, 1, 0),
+			BackgroundTransparency = 1,
+			Parent = body,
+		}) :: Frame
+	end
+
+	table.insert(self._connections, UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+		if gameProcessed then
+			return
+		end
+		if input.KeyCode == self.ToggleKeybind then
+			self:Toggle()
+		end
+	end))
+
+	self:OnThemeChanged(function(theme: ThemePalette)
+		mainWindow.BackgroundColor3 = theme.BackgroundColor
+		header.BackgroundColor3 = theme.MainColor
+		navHolder.BackgroundColor3 = theme.MainColor
+		titleLabel.TextColor3 = theme.FontColor
+		subtitleLabel.TextColor3 = theme.MutedColor
+		minimizeBtn.BackgroundColor3 = theme.BackgroundColor
+		minimizeBtn.TextColor3 = theme.FontColor
+		resizeGrip.TextColor3 = theme.MutedColor
+		searchBox.BackgroundColor3 = theme.BackgroundColor
+		searchBox.TextColor3 = theme.FontColor
+		searchBox.PlaceholderColor3 = theme.MutedColor
+
+		watermark.BackgroundColor3 = theme.MainColor
+		local wmStroke = watermark:FindFirstChildOfClass("UIStroke")
+		if wmStroke then
+			wmStroke.Color = theme.OutlineColor
+		end
+		local wmLbl = watermark:FindFirstChild("WatermarkLabel") :: TextLabel?
+		if wmLbl then
+			wmLbl.TextColor3 = theme.FontColor
+		end
+
+		mobileBtn.BackgroundColor3 = theme.MainColor
+		mobileBtn.TextColor3 = theme.FontColor
+		local mbStroke = mobileBtn:FindFirstChildOfClass("UIStroke")
+		if mbStroke then
+			mbStroke.Color = theme.AccentColor
+		end
+	end)
+
+	local allSearchables: { { labelText: string, itemFrame: GuiObject } } = {}
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		local query = string.lower(searchBox.Text)
+		for _, entry in ipairs(allSearchables) do
+			if query == "" then
+				entry.itemFrame.Visible = true
+			else
+				entry.itemFrame.Visible = string.find(string.lower(entry.labelText), query, 1, true) ~= nil
+			end
+		end
+	end)
+
+	local Window = {}
+	Window.__index = Window
+	Window._tabs = {}
+	Window._activeTab = nil
+
+	function Window:SelectTab(tabObj: any)
+		for _, t in ipairs(self._tabs) do
+			local active = (t == tabObj)
+			t._page.Visible = active
+			t._btn.BackgroundColor3 = active and Library.Theme.AccentColor or Library.Theme.BackgroundColor
+			t._btn.TextColor3 = active and Color3.fromRGB(255, 255, 255) or Library.Theme.FontColor
+		end
+		self._activeTab = tabObj
+	end
+
+	function Window:AddTab(name: string)
+		local tabBtn = createElement("TextButton", {
+			Name = name .. "_TabBtn",
+			Size = mobile and UDim2.new(0, 96, 1, 0) or UDim2.new(1, 0, 0, 32),
+			BackgroundColor3 = Library.Theme.BackgroundColor,
+			Text = name,
+			TextColor3 = Library.Theme.FontColor,
+			Font = Enum.Font.GothamMedium,
+			TextSize = mobile and 12 or 12,
+			Parent = tabList,
+		}, {
+			createElement("UICorner", { CornerRadius = UDim.new(0, 6) }),
+			createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+		}) :: TextButton
+
+		local page = createElement("ScrollingFrame", {
+			Name = name .. "_Page",
+			Size = UDim2.new(1, 0, 1, 0),
+			BackgroundTransparency = 1,
+			ScrollBarThickness = mobile and 4 or 3,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			Visible = false,
+			Parent = pageArea,
+		}, {
+			createElement("UIPadding", {
+				PaddingLeft = UDim.new(0, 10),
+				PaddingRight = UDim.new(0, 10),
+				PaddingTop = UDim.new(0, 10),
+				PaddingBottom = UDim.new(0, 16),
+			}),
+		}) :: ScrollingFrame
+
+		-- Single column on mobile for easy thumb scrolling; 2 columns on desktop
+		local leftCol = createElement("Frame", {
+			Name = "LeftColumn",
+			Position = UDim2.new(0, 0, 0, 0),
+			Size = mobile and UDim2.new(1, 0, 0, 0) or UDim2.new(0.5, -5, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Parent = page,
+		}, {
+			createElement("UIListLayout", {
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, 10),
+			}),
+		}) :: Frame
+
+		local rightCol = createElement("Frame", {
+			Name = "RightColumn",
+			Position = mobile and UDim2.new(0, 0, 0, 0) or UDim2.new(0.5, 5, 0, 0),
+			Size = mobile and UDim2.new(1, 0, 0, 0) or UDim2.new(0.5, -5, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Visible = not mobile,
+			Parent = page,
+		}, {
+			createElement("UIListLayout", {
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, 10),
+			}),
+		}) :: Frame
+
+		if mobile then
+			-- Stack rightCol underneath leftCol on mobile automatically
+			leftCol:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+				rightCol.Position = UDim2.new(0, 0, 0, leftCol.AbsoluteSize.Y + 10)
+			end)
+		end
+
+		local tabObj = {
+			Name = name,
+			_btn = tabBtn,
+			_page = page,
+			_left = leftCol,
+			_right = rightCol,
+		}
+		table.insert(self._tabs, tabObj)
+
+		tabBtn.MouseButton1Click:Connect(function()
+			self:SelectTab(tabObj)
+		end)
+
+		Library:OnThemeChanged(function(theme: ThemePalette)
+			local isActive = (self._activeTab == tabObj)
+			tabBtn.BackgroundColor3 = isActive and theme.AccentColor or theme.BackgroundColor
+			tabBtn.TextColor3 = isActive and Color3.fromRGB(255, 255, 255) or theme.FontColor
+			local stroke = tabBtn:FindFirstChildOfClass("UIStroke")
+			if stroke then
+				stroke.Color = theme.OutlineColor
+			end
+		end)
+
+		if #self._tabs == 1 then
+			self:SelectTab(tabObj)
+		end
+
+		local Tab = {}
+		Tab.__index = Tab
+
+		function Tab:AddGroupbox(title: string, side: string?)
+			local parentCol = (string.lower(side or "left") == "right") and rightCol or leftCol
+
+			local box = createElement("Frame", {
+				Name = title .. "_Groupbox",
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundColor3 = Library.Theme.MainColor,
+				BorderSizePixel = 0,
+				Parent = parentCol,
+			}, {
+				createElement("UICorner", { CornerRadius = UDim.new(0, 8) }),
+				createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+				createElement("TextLabel", {
+					Name = "GroupTitle",
+					Position = UDim2.new(0, 12, 0, 8),
+					Size = UDim2.new(1, -24, 0, 18),
+					BackgroundTransparency = 1,
+					Text = string.upper(title),
+					TextColor3 = Library.Theme.AccentColor,
+					Font = Enum.Font.GothamBold,
+					TextSize = mobile and 12 or 11,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}),
+				createElement("Frame", {
+					Position = UDim2.new(0, 12, 0, 29),
+					Size = UDim2.new(1, -24, 0, 1),
+					BackgroundColor3 = Library.Theme.OutlineColor,
+					BorderSizePixel = 0,
+				}),
+			}) :: Frame
+
+			local itemsContainer = createElement("Frame", {
+				Name = "Items",
+				Position = UDim2.new(0, 0, 0, 35),
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				Parent = box,
+			}, {
+				createElement("UIListLayout", {
+					SortOrder = Enum.SortOrder.LayoutOrder,
+					Padding = UDim.new(0, mobile and 9 or 6),
+				}),
+				createElement("UIPadding", {
+					PaddingLeft = UDim.new(0, 12),
+					PaddingRight = UDim.new(0, 12),
+					PaddingTop = UDim.new(0, 2),
+					PaddingBottom = UDim.new(0, 12),
+				}),
+			}) :: Frame
+
+			Library:OnThemeChanged(function(theme: ThemePalette)
+				box.BackgroundColor3 = theme.MainColor
+				local st = box:FindFirstChildOfClass("UIStroke")
+				if st then
+					st.Color = theme.OutlineColor
+				end
+				local gt = box:FindFirstChild("GroupTitle") :: TextLabel?
+				if gt then
+					gt.TextColor3 = theme.AccentColor
+				end
+			end)
+
+			local Groupbox = {}
+			Groupbox.__index = Groupbox
+
+			function Groupbox:AddLabel(text: string)
+				local lbl = createElement("TextLabel", {
+					Size = UDim2.new(1, 0, 0, 20),
+					BackgroundTransparency = 1,
+					Text = text,
+					TextColor3 = Library.Theme.MutedColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 12 or 11,
+					TextWrapped = true,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = itemsContainer,
+				}) :: TextLabel
+
+				Library:OnThemeChanged(function(theme: ThemePalette)
+					lbl.TextColor3 = theme.MutedColor
+				end)
+
+				return {
+					SetText = function(_, newText: string)
+						lbl.Text = newText
+					end,
+				}
+			end
+
+			function Groupbox:AddButton(text: string, callback: (() -> ())?)
+				local btn = createElement("TextButton", {
+					Size = UDim2.new(1, 0, 0, mobile and 36 or 28),
+					BackgroundColor3 = Library.Theme.BackgroundColor,
+					Text = text,
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.GothamMedium,
+					TextSize = mobile and 13 or 12,
+					Parent = itemsContainer,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(0, 6) }),
+					createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+				}) :: TextButton
+
+				table.insert(allSearchables, { labelText = text, itemFrame = btn })
+
+				btn.MouseButton1Click:Connect(function()
+					tween(btn, 0.08, { BackgroundColor3 = Library.Theme.AccentColor })
+					task.delay(0.1, function()
+						if btn and btn.Parent then
+							tween(btn, 0.12, { BackgroundColor3 = Library.Theme.BackgroundColor })
+						end
+					end)
+					if callback then
+						task.spawn(callback)
+					end
+				end)
+
+				Library:OnThemeChanged(function(theme: ThemePalette)
+					btn.BackgroundColor3 = theme.BackgroundColor
+					btn.TextColor3 = theme.FontColor
+					local st = btn:FindFirstChildOfClass("UIStroke")
+					if st then
+						st.Color = theme.OutlineColor
+					end
+				end)
+
+				return btn
+			end
+
+			function Groupbox:AddToggle(idx: string, opts: { Text: string?, Default: boolean?, Callback: ((boolean) -> ())? }?)
+				local cfgToggle = opts or {}
+				local text = cfgToggle.Text or idx
+				local value = cfgToggle.Default == true
+				local callbacks: { (boolean) -> () } = {}
+				if cfgToggle.Callback then
+					table.insert(callbacks, cfgToggle.Callback)
+				end
+
+				local row = createElement("TextButton", {
+					Size = UDim2.new(1, 0, 0, mobile and 34 or 24),
+					BackgroundTransparency = 1,
+					Text = "",
+					Parent = itemsContainer,
+				}) :: TextButton
+
+				local lbl = createElement("TextLabel", {
+					Position = UDim2.new(0, 0, 0, 0),
+					Size = UDim2.new(1, mobile and -52 or -40, 1, 0),
+					BackgroundTransparency = 1,
+					Text = text,
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 13 or 12,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = row,
+				}) :: TextLabel
+
+				local pillW = mobile and 42 or 30
+				local pillH = mobile and 22 or 15
+				local knobSz = mobile and 16 or 11
+
+				local box = createElement("Frame", {
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, 0, 0.5, 0),
+					Size = UDim2.new(0, pillW, 0, pillH),
+					BackgroundColor3 = value and Library.Theme.AccentColor or Library.Theme.BackgroundColor,
+					BorderSizePixel = 0,
+					Parent = row,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(1, 0) }),
+					createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+				}) :: Frame
+
+				local knob = createElement("Frame", {
+					AnchorPoint = Vector2.new(0, 0.5),
+					Position = value and UDim2.new(1, -(knobSz + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+					Size = UDim2.new(0, knobSz, 0, knobSz),
+					BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+					BorderSizePixel = 0,
+					Parent = box,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(1, 0) }),
+				}) :: Frame
+
+				table.insert(allSearchables, { labelText = text, itemFrame = row })
+
+				local toggleObj = {
+					Type = "Toggle",
+					Value = value,
+				}
+
+				function toggleObj:SetValue(newVal: boolean)
+					self.Value = not not newVal
+					box.BackgroundColor3 = self.Value and Library.Theme.AccentColor or Library.Theme.BackgroundColor
+					tween(knob, 0.14, {
+						Position = self.Value and UDim2.new(1, -(knobSz + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+					})
+					for _, fn in ipairs(callbacks) do
+						task.spawn(fn, self.Value)
+					end
+				end
+
+				function toggleObj:OnChanged(fn: (boolean) -> ())
+					table.insert(callbacks, fn)
+				end
+
+				row.MouseButton1Click:Connect(function()
+					toggleObj:SetValue(not toggleObj.Value)
+				end)
+
+				Library:OnThemeChanged(function(theme: ThemePalette)
+					lbl.TextColor3 = theme.FontColor
+					box.BackgroundColor3 = toggleObj.Value and theme.AccentColor or theme.BackgroundColor
+					local st = box:FindFirstChildOfClass("UIStroke")
+					if st then
+						st.Color = theme.OutlineColor
+					end
+				end)
+
+				Library.Toggles[idx] = toggleObj
+				return toggleObj
+			end
+
+			function Groupbox:AddSlider(idx: string, opts: {
+				Text: string?,
+				Min: number,
+				Max: number,
+				Default: number?,
+				Rounding: number?,
+				Suffix: string?,
+				Callback: ((number) -> ())?,
+			})
+				local text = opts.Text or idx
+				local minVal = opts.Min
+				local maxVal = opts.Max
+				local rounding = opts.Rounding or 0
+				local suffix = opts.Suffix or ""
+				local callbacks: { (number) -> () } = {}
+				if opts.Callback then
+					table.insert(callbacks, opts.Callback)
+				end
+
+				local function roundNum(n: number): number
+					local clamped = math.clamp(n, minVal, maxVal)
+					if rounding <= 0 then
+						return math.floor(clamped + 0.5)
+					end
+					local mult = 10 ^ rounding
+					return math.floor(clamped * mult + 0.5) / mult
+				end
+
+				local value = roundNum(opts.Default or minVal)
+
+				local container = createElement("Frame", {
+					Size = UDim2.new(1, 0, 0, mobile and 44 or 36),
+					BackgroundTransparency = 1,
+					Parent = itemsContainer,
+				}) :: Frame
+
+				local lbl = createElement("TextLabel", {
+					Size = UDim2.new(0.62, 0, 0, 18),
+					BackgroundTransparency = 1,
+					Text = text,
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 13 or 12,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = container,
+				}) :: TextLabel
+
+				local valLbl = createElement("TextLabel", {
+					Position = UDim2.new(0.62, 0, 0, 0),
+					Size = UDim2.new(0.38, 0, 0, 18),
+					BackgroundTransparency = 1,
+					Text = tostring(value) .. suffix,
+					TextColor3 = Library.Theme.MutedColor,
+					Font = Enum.Font.GothamMedium,
+					TextSize = mobile and 12 or 11,
+					TextXAlignment = Enum.TextXAlignment.Right,
+					Parent = container,
+				}) :: TextLabel
+
+				local trackH = mobile and 18 or 11
+				local track = createElement("TextButton", {
+					Position = UDim2.new(0, 0, 0, 22),
+					Size = UDim2.new(1, 0, 0, trackH),
+					BackgroundColor3 = Library.Theme.BackgroundColor,
+					Text = "",
+					Parent = container,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(1, 0) }),
+					createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+				}) :: TextButton
+
+				local fill = createElement("Frame", {
+					Size = UDim2.new(0, 0, 1, 0),
+					BackgroundColor3 = Library.Theme.AccentColor,
+					BorderSizePixel = 0,
+					Parent = track,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(1, 0) }),
+				}) :: Frame
+
+				table.insert(allSearchables, { labelText = text, itemFrame = container })
+
+				local sliderObj = {
+					Type = "Slider",
+					Value = value,
+				}
+
+				function sliderObj:SetValue(newVal: number)
+					self.Value = roundNum(newVal)
+					local alpha = (maxVal == minVal) and 0 or ((self.Value - minVal) / (maxVal - minVal))
+					fill.Size = UDim2.new(math.clamp(alpha, 0, 1), 0, 1, 0)
+					valLbl.Text = tostring(self.Value) .. suffix
+					for _, fn in ipairs(callbacks) do
+						task.spawn(fn, self.Value)
+					end
+				end
+
+				function sliderObj:OnChanged(fn: (number) -> ())
+					table.insert(callbacks, fn)
+				end
+
+				local dragging = false
+				local savedScrollEnabled = page.ScrollingEnabled
+
+				local function stopDrag()
+					if dragging then
+						dragging = false
+						page.ScrollingEnabled = savedScrollEnabled
+					end
+				end
+
+				local function updateFromX(xPos: number)
+					local absPos = track.AbsolutePosition.X
+					local absW = math.max(track.AbsoluteSize.X, 1)
+					local alpha = math.clamp((xPos - absPos) / absW, 0, 1)
+					sliderObj:SetValue(minVal + (maxVal - minVal) * alpha)
+				end
+
+				track.InputBegan:Connect(function(input: InputObject)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						dragging = true
+						savedScrollEnabled = page.ScrollingEnabled
+						page.ScrollingEnabled = false
+						updateFromX(input.Position.X)
+						input.Changed:Connect(function()
+							if input.UserInputState == Enum.UserInputState.End then
+								stopDrag()
+							end
+						end)
+					end
+				end)
+
+				table.insert(Library._connections, UserInputService.InputChanged:Connect(function(input: InputObject)
+					if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+						updateFromX(input.Position.X)
+					end
+				end))
+
+				table.insert(Library._connections, UserInputService.InputEnded:Connect(function(input: InputObject)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						stopDrag()
+					end
+				end))
+
+				Library:OnThemeChanged(function(theme: ThemePalette)
+					lbl.TextColor3 = theme.FontColor
+					valLbl.TextColor3 = theme.MutedColor
+					track.BackgroundColor3 = theme.BackgroundColor
+					fill.BackgroundColor3 = theme.AccentColor
+					local st = track:FindFirstChildOfClass("UIStroke")
+					if st then
+						st.Color = theme.OutlineColor
+					end
+				end)
+
+				sliderObj:SetValue(value)
+				Library.Options[idx] = sliderObj
+				return sliderObj
+			end
+
+			function Groupbox:AddDropdown(idx: string, opts: {
+				Text: string?,
+				Values: { string },
+				Default: any?,
+				Multi: boolean?,
+				Callback: ((any) -> ())?,
+			})
+				local text = opts.Text or idx
+				local values = opts.Values or {}
+				local isMulti = opts.Multi == true
+				local callbacks: { (any) -> () } = {}
+				if opts.Callback then
+					table.insert(callbacks, opts.Callback)
+				end
+
+				local container = createElement("Frame", {
+					Size = UDim2.new(1, 0, 0, mobile and 52 or 44),
+					BackgroundTransparency = 1,
+					Parent = itemsContainer,
+				}) :: Frame
+
+				local lbl = createElement("TextLabel", {
+					Size = UDim2.new(1, 0, 0, 16),
+					BackgroundTransparency = 1,
+					Text = text,
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 13 or 12,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = container,
+				}) :: TextLabel
+
+				local dropH = mobile and 32 or 24
+				local dropBtn = createElement("TextButton", {
+					Position = UDim2.new(0, 0, 0, 18),
+					Size = UDim2.new(1, 0, 0, dropH),
+					BackgroundColor3 = Library.Theme.BackgroundColor,
+					Text = "",
+					Parent = container,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(0, 6) }),
+					createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+				}) :: TextButton
+
+				local selLbl = createElement("TextLabel", {
+					Position = UDim2.new(0, 10, 0, 0),
+					Size = UDim2.new(1, -28, 1, 0),
+					BackgroundTransparency = 1,
+					Text = "...",
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 12 or 11,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = dropBtn,
+				}) :: TextLabel
+
+				local arrow = createElement("TextLabel", {
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, -10, 0.5, 0),
+					Size = UDim2.new(0, 14, 0, 14),
+					BackgroundTransparency = 1,
+					Text = "▾",
+					TextColor3 = Library.Theme.MutedColor,
+					Font = Enum.Font.GothamBold,
+					TextSize = 12,
+					Parent = dropBtn,
+				}) :: TextLabel
+
+				table.insert(allSearchables, { labelText = text, itemFrame = container })
+
+				local dropObj = {
+					Type = "Dropdown",
+					Value = (isMulti and ({} :: { [string]: boolean }) or (values[1] or "")),
+					Values = values,
+					Multi = isMulti,
+				}
+
+				local function refreshLabel()
+					if isMulti then
+						local picked = {}
+						for _, v in ipairs(dropObj.Values) do
+							if (dropObj.Value :: { [string]: boolean })[v] then
+								table.insert(picked, v)
+							end
+						end
+						selLbl.Text = (#picked > 0) and table.concat(picked, ", ") or "None"
+					else
+						selLbl.Text = tostring(dropObj.Value or "None")
+					end
+				end
+
+				function dropObj:SetValue(newVal: any)
+					if isMulti then
+						if typeof(newVal) == "table" then
+							local map: { [string]: boolean } = {}
+							for k, v in pairs(newVal) do
+								if typeof(k) == "string" and v == true then
+									map[k] = true
+								elseif typeof(v) == "string" then
+									map[v] = true
+								end
+							end
+							self.Value = map
+						end
+					else
+						self.Value = tostring(newVal)
+					end
+					refreshLabel()
+					for _, fn in ipairs(callbacks) do
+						task.spawn(fn, self.Value)
+					end
+				end
+
+				function dropObj:OnChanged(fn: (any) -> ())
+					table.insert(callbacks, fn)
+				end
+
+				local menuPopup: Frame? = nil
+				local function closeMenu()
+					if menuPopup then
+						menuPopup:Destroy()
+						menuPopup = nil
+					end
+				end
+
+				dropBtn.MouseButton1Click:Connect(function()
+					if menuPopup then
+						closeMenu()
+						return
+					end
+
+					local itemH = mobile and 32 or 24
+					local totalH = math.min(#dropObj.Values * itemH + 8, mobile and 190 or 150)
+					menuPopup = createElement("ScrollingFrame", {
+						Position = UDim2.new(0, dropBtn.AbsolutePosition.X - gui.AbsolutePosition.X, 0, dropBtn.AbsolutePosition.Y - gui.AbsolutePosition.Y + dropBtn.AbsoluteSize.Y + 4),
+						Size = UDim2.new(0, dropBtn.AbsoluteSize.X, 0, totalH),
+						BackgroundColor3 = Library.Theme.MainColor,
+						ScrollBarThickness = mobile and 4 or 2,
+						CanvasSize = UDim2.new(0, 0, 0, 0),
+						AutomaticCanvasSize = Enum.AutomaticSize.Y,
+						ZIndex = 35,
+						Parent = gui,
+					}, {
+						createElement("UICorner", { CornerRadius = UDim.new(0, 6) }),
+						createElement("UIStroke", { Color = Library.Theme.AccentColor, Thickness = 1.2 }),
+						createElement("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }),
+						createElement("UIPadding", {
+							PaddingLeft = UDim.new(0, 4),
+							PaddingRight = UDim.new(0, 4),
+							PaddingTop = UDim.new(0, 4),
+							PaddingBottom = UDim.new(0, 4),
+						}),
+					}) :: ScrollingFrame
+
+					for _, optVal in ipairs(dropObj.Values) do
+						local isSelected = isMulti and ((dropObj.Value :: { [string]: boolean })[optVal] == true) or (dropObj.Value == optVal)
+						local optBtn = createElement("TextButton", {
+							Size = UDim2.new(1, 0, 0, itemH),
+							BackgroundColor3 = isSelected and Library.Theme.AccentColor or Library.Theme.BackgroundColor,
+							Text = optVal,
+							TextColor3 = isSelected and Color3.fromRGB(255, 255, 255) or Library.Theme.FontColor,
+							Font = Enum.Font.Gotham,
+							TextSize = mobile and 12 or 11,
+							ZIndex = 36,
+							Parent = menuPopup,
+						}, {
+							createElement("UICorner", { CornerRadius = UDim.new(0, 5) }),
+						}) :: TextButton
+
+						optBtn.MouseButton1Click:Connect(function()
+							if isMulti then
+								local map = dropObj.Value :: { [string]: boolean }
+								map[optVal] = not map[optVal]
+								dropObj:SetValue(map)
+								local nowSel = map[optVal] == true
+								optBtn.BackgroundColor3 = nowSel and Library.Theme.AccentColor or Library.Theme.BackgroundColor
+								optBtn.TextColor3 = nowSel and Color3.fromRGB(255, 255, 255) or Library.Theme.FontColor
+							else
+								dropObj:SetValue(optVal)
+								closeMenu()
+							end
+						end)
+					end
+				end)
+
+				if opts.Default ~= nil then
+					dropObj:SetValue(opts.Default)
+				else
+					refreshLabel()
+				end
+
+				Library:OnThemeChanged(function(theme: ThemePalette)
+					lbl.TextColor3 = theme.FontColor
+					dropBtn.BackgroundColor3 = theme.BackgroundColor
+					selLbl.TextColor3 = theme.FontColor
+					arrow.TextColor3 = theme.MutedColor
+					local st = dropBtn:FindFirstChildOfClass("UIStroke")
+					if st then
+						st.Color = theme.OutlineColor
+					end
+				end)
+
+				Library.Options[idx] = dropObj
+				return dropObj
+			end
+
+			function Groupbox:AddInput(idx: string, opts: { Text: string?, Default: string?, Placeholder: string?, Callback: ((string) -> ())? }?)
+				local cfgInput = opts or {}
+				local text = cfgInput.Text or idx
+				local value = cfgInput.Default or ""
+				local callbacks: { (string) -> () } = {}
+				if cfgInput.Callback then
+					table.insert(callbacks, cfgInput.Callback)
+				end
+
+				local container = createElement("Frame", {
+					Size = UDim2.new(1, 0, 0, mobile and 50 or 44),
+					BackgroundTransparency = 1,
+					Parent = itemsContainer,
+				}) :: Frame
+
+				local lbl = createElement("TextLabel", {
+					Size = UDim2.new(1, 0, 0, 16),
+					BackgroundTransparency = 1,
+					Text = text,
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 13 or 12,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = container,
+				}) :: TextLabel
+
+				local box = createElement("TextBox", {
+					Position = UDim2.new(0, 0, 0, 18),
+					Size = UDim2.new(1, 0, 0, mobile and 30 or 24),
+					BackgroundColor3 = Library.Theme.BackgroundColor,
+					Text = value,
+					PlaceholderText = cfgInput.Placeholder or "Enter text...",
+					PlaceholderColor3 = Library.Theme.MutedColor,
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 12 or 11,
+					ClearTextOnFocus = false,
+					Parent = container,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(0, 6) }),
+					createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+				}) :: TextBox
+
+				table.insert(allSearchables, { labelText = text, itemFrame = container })
+
+				local inputObj = {
+					Type = "Input",
+					Value = value,
+				}
+
+				function inputObj:SetValue(newVal: string)
+					self.Value = tostring(newVal)
+					box.Text = self.Value
+					for _, fn in ipairs(callbacks) do
+						task.spawn(fn, self.Value)
+					end
+				end
+
+				function inputObj:OnChanged(fn: (string) -> ())
+					table.insert(callbacks, fn)
+				end
+
+				box.FocusLost:Connect(function()
+					inputObj:SetValue(box.Text)
+				end)
+
+				Library:OnThemeChanged(function(theme: ThemePalette)
+					lbl.TextColor3 = theme.FontColor
+					box.BackgroundColor3 = theme.BackgroundColor
+					box.TextColor3 = theme.FontColor
+					box.PlaceholderColor3 = theme.MutedColor
+					local st = box:FindFirstChildOfClass("UIStroke")
+					if st then
+						st.Color = theme.OutlineColor
+					end
+				end)
+
+				Library.Options[idx] = inputObj
+				return inputObj
+			end
+
+			function Groupbox:AddColorPicker(idx: string, opts: { Text: string?, Default: Color3?, Callback: ((Color3) -> ())? }?)
+				local cfgCol = opts or {}
+				local text = cfgCol.Text or idx
+				local value = cfgCol.Default or Library.Theme.AccentColor
+				local callbacks: { (Color3) -> () } = {}
+				if cfgCol.Callback then
+					table.insert(callbacks, cfgCol.Callback)
+				end
+
+				local row = createElement("Frame", {
+					Size = UDim2.new(1, 0, 0, mobile and 34 or 24),
+					BackgroundTransparency = 1,
+					Parent = itemsContainer,
+				}) :: Frame
+
+				local lbl = createElement("TextLabel", {
+					Size = UDim2.new(1, -60, 1, 0),
+					BackgroundTransparency = 1,
+					Text = text,
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 13 or 12,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = row,
+				}) :: TextLabel
+
+				local swatch = createElement("TextButton", {
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, 0, 0.5, 0),
+					Size = UDim2.new(0, mobile and 48 or 38, 0, mobile and 22 or 16),
+					BackgroundColor3 = value,
+					Text = "",
+					Parent = row,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(0, 5) }),
+					createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+				}) :: TextButton
+
+				table.insert(allSearchables, { labelText = text, itemFrame = row })
+
+				local colorObj = {
+					Type = "ColorPicker",
+					Value = value,
+				}
+
+				function colorObj:SetValue(newCol: Color3)
+					self.Value = newCol
+					swatch.BackgroundColor3 = newCol
+					for _, fn in ipairs(callbacks) do
+						task.spawn(fn, self.Value)
+					end
+				end
+
+				function colorObj:OnChanged(fn: (Color3) -> ())
+					table.insert(callbacks, fn)
+				end
+
+				local pickerPopup: Frame? = nil
+				swatch.MouseButton1Click:Connect(function()
+					if pickerPopup then
+						pickerPopup:Destroy()
+						pickerPopup = nil
+						return
+					end
+
+					local h, s, v = Color3.toHSV(colorObj.Value)
+					local popW = mobile and 240 or 196
+					local popH = mobile and 168 or 140
+					local relX = math.clamp(swatch.AbsolutePosition.X - gui.AbsolutePosition.X - popW + swatch.AbsoluteSize.X, 8, gui.AbsoluteSize.X - popW - 8)
+					local relY = math.clamp(swatch.AbsolutePosition.Y - gui.AbsolutePosition.Y + swatch.AbsoluteSize.Y + 4, 8, gui.AbsoluteSize.Y - popH - 8)
+
+					pickerPopup = createElement("Frame", {
+						Position = UDim2.new(0, relX, 0, relY),
+						Size = UDim2.new(0, popW, 0, popH),
+						BackgroundColor3 = Library.Theme.MainColor,
+						ZIndex = 40,
+						Parent = gui,
+					}, {
+						createElement("UICorner", { CornerRadius = UDim.new(0, 8) }),
+						createElement("UIStroke", { Color = Library.Theme.AccentColor, Thickness = 1.2 }),
+					}) :: Frame
+
+					local svPad = createElement("TextButton", {
+						Position = UDim2.new(0, 10, 0, 10),
+						Size = UDim2.new(0, popW - 52, 0, popH - 54),
+						BackgroundColor3 = Color3.fromHSV(h, 1, 1),
+						Text = "",
+						ZIndex = 41,
+						Parent = pickerPopup,
+					}, {
+						createElement("UICorner", { CornerRadius = UDim.new(0, 5) }),
+					}) :: TextButton
+
+					local hueBar = createElement("TextButton", {
+						Position = UDim2.new(1, -34, 0, 10),
+						Size = UDim2.new(0, 24, 0, popH - 54),
+						BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+						Text = "",
+						ZIndex = 41,
+						Parent = pickerPopup,
+					}, {
+						createElement("UICorner", { CornerRadius = UDim.new(0, 5) }),
+						createElement("UIGradient", {
+							Rotation = 90,
+							Color = ColorSequence.new({
+								ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+								ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+								ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+								ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
+								ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+								ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+								ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+							}),
+						}),
+					}) :: TextButton
+
+					local hexBox = createElement("TextBox", {
+						Position = UDim2.new(0, 10, 1, -34),
+						Size = UDim2.new(1, -64, 0, 24),
+						BackgroundColor3 = Library.Theme.BackgroundColor,
+						Text = "#" .. colorObj.Value:ToHex(),
+						TextColor3 = Library.Theme.FontColor,
+						Font = Enum.Font.Code,
+						TextSize = 12,
+						ZIndex = 41,
+						Parent = pickerPopup,
+					}, {
+						createElement("UICorner", { CornerRadius = UDim.new(0, 5) }),
+					}) :: TextBox
+
+					local doneBtn = createElement("TextButton", {
+						Position = UDim2.new(1, -48, 1, -34),
+						Size = UDim2.new(0, 38, 0, 24),
+						BackgroundColor3 = Library.Theme.AccentColor,
+						Text = "OK",
+						TextColor3 = Color3.fromRGB(255, 255, 255),
+						Font = Enum.Font.GothamBold,
+						TextSize = 11,
+						ZIndex = 41,
+						Parent = pickerPopup,
+					}, {
+						createElement("UICorner", { CornerRadius = UDim.new(0, 5) }),
+					}) :: TextButton
+
+					doneBtn.MouseButton1Click:Connect(function()
+						if pickerPopup then
+							pickerPopup:Destroy()
+							pickerPopup = nil
+						end
+					end)
+
+					local function refreshHSV()
+						svPad.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+						local c = Color3.fromHSV(h, s, v)
+						hexBox.Text = "#" .. c:ToHex()
+						colorObj:SetValue(c)
+					end
+
+					local pickingSV = false
+					local pickingHue = false
+					local savedScroll = page.ScrollingEnabled
+
+					local function endPick()
+						if pickingSV or pickingHue then
+							pickingSV = false
+							pickingHue = false
+							page.ScrollingEnabled = savedScroll
+						end
+					end
+
+					svPad.InputBegan:Connect(function(inp: InputObject)
+						if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+							pickingSV = true
+							savedScroll = page.ScrollingEnabled
+							page.ScrollingEnabled = false
+							local rx = math.clamp((inp.Position.X - svPad.AbsolutePosition.X) / math.max(svPad.AbsoluteSize.X, 1), 0, 1)
+							local ry = math.clamp((inp.Position.Y - svPad.AbsolutePosition.Y) / math.max(svPad.AbsoluteSize.Y, 1), 0, 1)
+							s = rx
+							v = 1 - ry
+							refreshHSV()
+						end
+					end)
+
+					hueBar.InputBegan:Connect(function(inp: InputObject)
+						if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+							pickingHue = true
+							savedScroll = page.ScrollingEnabled
+							page.ScrollingEnabled = false
+							local ry = math.clamp((inp.Position.Y - hueBar.AbsolutePosition.Y) / math.max(hueBar.AbsoluteSize.Y, 1), 0, 1)
+							h = ry
+							refreshHSV()
+						end
+					end)
+
+					table.insert(Library._connections, UserInputService.InputChanged:Connect(function(inp: InputObject)
+						if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
+							if pickingSV and pickerPopup then
+								local rx = math.clamp((inp.Position.X - svPad.AbsolutePosition.X) / math.max(svPad.AbsoluteSize.X, 1), 0, 1)
+								local ry = math.clamp((inp.Position.Y - svPad.AbsolutePosition.Y) / math.max(svPad.AbsoluteSize.Y, 1), 0, 1)
+								s = rx
+								v = 1 - ry
+								refreshHSV()
+							elseif pickingHue and pickerPopup then
+								local ry = math.clamp((inp.Position.Y - hueBar.AbsolutePosition.Y) / math.max(hueBar.AbsoluteSize.Y, 1), 0, 1)
+								h = ry
+								refreshHSV()
+							end
+						end
+					end))
+
+					table.insert(Library._connections, UserInputService.InputEnded:Connect(function(inp: InputObject)
+						if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+							endPick()
+						end
+					end))
+
+					hexBox.FocusLost:Connect(function()
+						local clean = string.gsub(hexBox.Text, "^#", "")
+						local okCol, parsed = pcall(Color3.fromHex, clean)
+						if okCol and parsed then
+							h, s, v = Color3.toHSV(parsed)
+							colorObj:SetValue(parsed)
+							svPad.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+						end
+					end)
+				end)
+
+				Library:OnThemeChanged(function(theme: ThemePalette)
+					lbl.TextColor3 = theme.FontColor
+					local st = swatch:FindFirstChildOfClass("UIStroke")
+					if st then
+						st.Color = theme.OutlineColor
+					end
+				end)
+
+				Library.Options[idx] = colorObj
+				return colorObj
+			end
+
+			function Groupbox:AddKeyPicker(idx: string, opts: {
+				Text: string?,
+				Default: Enum.KeyCode?,
+				Mode: string?,
+				Callback: ((boolean) -> ())?,
+				ChangedCallback: ((Enum.KeyCode) -> ())?,
+			}?)
+				local cfgKey = opts or {}
+				local text = cfgKey.Text or idx
+				local keyCode = cfgKey.Default or Enum.KeyCode.F
+				local mode = cfgKey.Mode or "Toggle"
+				local active = (mode == "Always")
+				local listening = false
+
+				local row = createElement("Frame", {
+					Size = UDim2.new(1, 0, 0, mobile and 34 or 24),
+					BackgroundTransparency = 1,
+					Parent = itemsContainer,
+				}) :: Frame
+
+				local lbl = createElement("TextLabel", {
+					Size = UDim2.new(1, mobile and -92 or -78, 1, 0),
+					BackgroundTransparency = 1,
+					Text = text,
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.Gotham,
+					TextSize = mobile and 13 or 12,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = row,
+				}) :: TextLabel
+
+				local keyBtn = createElement("TextButton", {
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, 0, 0.5, 0),
+					Size = UDim2.new(0, mobile and 84 or 72, 0, mobile and 26 or 20),
+					BackgroundColor3 = Library.Theme.BackgroundColor,
+					Text = "[" .. keyCode.Name .. "]",
+					TextColor3 = Library.Theme.FontColor,
+					Font = Enum.Font.GothamMedium,
+					TextSize = mobile and 11 or 10,
+					Parent = row,
+				}, {
+					createElement("UICorner", { CornerRadius = UDim.new(0, 5) }),
+					createElement("UIStroke", { Color = Library.Theme.OutlineColor, Thickness = 1 }),
+				}) :: TextButton
+
+				table.insert(allSearchables, { labelText = text, itemFrame = row })
+
+				local keyObj = {
+					Type = "KeyPicker",
+					Value = keyCode.Name,
+					KeyCode = keyCode,
+					Mode = mode,
+					Active = active,
+				}
+
+				local function fireState(state: boolean)
+					keyObj.Active = state
+					if cfgKey.Callback then
+						task.spawn(cfgKey.Callback, state)
+					end
+				end
+
+				function keyObj:SetValue(newKey: Enum.KeyCode | string, newMode: string?)
+					if typeof(newKey) == "string" then
+						local okEnum, found = pcall(function()
+							return (Enum.KeyCode :: any)[newKey]
+						end)
+						if okEnum and found then
+							keyCode = found
+						end
+					elseif typeof(newKey) == "EnumItem" then
+						keyCode = newKey
+					end
+					if newMode then
+						mode = newMode
+						self.Mode = newMode
+					end
+					self.KeyCode = keyCode
+					self.Value = keyCode.Name
+					keyBtn.Text = "[" .. keyCode.Name .. "]"
+					if cfgKey.ChangedCallback then
+						task.spawn(cfgKey.ChangedCallback, keyCode)
+					end
+				end
+
+				keyBtn.MouseButton1Click:Connect(function()
+					if mobile then
+						-- On touch devices without a hardware keyboard, tapping toggles state directly
+						fireState(not keyObj.Active)
+						keyBtn.Text = keyObj.Active and "[ON]" or ("[" .. keyCode.Name .. "]")
+						return
+					end
+					listening = true
+					keyBtn.Text = "[...]"
+				end)
+
+				table.insert(Library._connections, UserInputService.InputBegan:Connect(function(inp: InputObject, gp: boolean)
+					if listening then
+						if inp.UserInputType == Enum.UserInputType.Keyboard then
+							listening = false
+							keyObj:SetValue(inp.KeyCode, mode)
+						end
+						return
+					end
+					if gp then
+						return
+					end
+					if inp.KeyCode == keyCode then
+						if mode == "Toggle" then
+							fireState(not keyObj.Active)
+						elseif mode == "Hold" then
+							fireState(true)
+						end
+					end
+				end))
+
+				table.insert(Library._connections, UserInputService.InputEnded:Connect(function(inp: InputObject)
+					if inp.KeyCode == keyCode and mode == "Hold" then
+						fireState(false)
+					end
+				end))
+
+				Library:OnThemeChanged(function(theme: ThemePalette)
+					lbl.TextColor3 = theme.FontColor
+					keyBtn.BackgroundColor3 = theme.BackgroundColor
+					keyBtn.TextColor3 = theme.FontColor
+					local st = keyBtn:FindFirstChildOfClass("UIStroke")
+					if st then
+						st.Color = theme.OutlineColor
+					end
+				end)
+
+				Library.Options[idx] = keyObj
+				return keyObj
+			end
+
+			return setmetatable({}, Groupbox)
+		end
+
+		return setmetatable({}, Tab)
+	end
+
+	return setmetatable({}, Window)
+end
+
+function Library:BuildThemeTab(tab: any)
+	local box = tab:AddGroupbox("Themes", "left")
+	local themeNames = {}
+	for name in pairs(BuiltInThemes) do
+		table.insert(themeNames, name)
+	end
+	table.sort(themeNames)
+
+	box:AddDropdown("ThemePreset", {
+		Text = "Theme Preset",
+		Values = themeNames,
+		Default = self.CurrentThemeName,
+		Callback = function(selected: string)
+			self:ApplyTheme(selected)
+		end,
+	})
+
+	box:AddColorPicker("AccentColorPicker", {
+		Text = "Accent Color",
+		Default = self.Theme.AccentColor,
+		Callback = function(col: Color3)
+			self.Theme.AccentColor = col
+			self:ApplyTheme(self.Theme)
+		end,
+	})
+end
+
+function Library:BuildConfigTab(tab: any, folderName: string?)
+	local cfgFolder = (folderName or self.Folder) .. "/configs"
+	ensureFolder(self.Folder)
+	ensureFolder(cfgFolder)
+
+	local box = tab:AddGroupbox("Configuration", "right")
+	local configInput = box:AddInput("ConfigName", {
+		Text = "Config Name",
+		Default = "default",
+		Placeholder = "default",
+	})
+
+	local function getPath(name: string): string
+		local clean = string.gsub(name ~= "" and name or "default", "[^%w_%-]", "_")
+		return cfgFolder .. "/" .. clean .. ".json"
+	end
+
+	local function buildPayload(): { [string]: any }
+		local togglesData: { [string]: boolean } = {}
+		for k, t in pairs(self.Toggles) do
+			togglesData[k] = t.Value == true
+		end
+
+		local optionsData: { [string]: any } = {}
+		for k, o in pairs(self.Options) do
+			if o.Type == "ColorPicker" and typeof(o.Value) == "Color3" then
+				optionsData[k] = { __type = "Color3", rgb = serializeColor(o.Value) }
+			else
+				optionsData[k] = o.Value
+			end
+		end
+
+		return {
+			themeName = self.CurrentThemeName,
+			accent = serializeColor(self.Theme.AccentColor),
+			toggles = togglesData,
+			options = optionsData,
+		}
+	end
+
+	local function applyPayload(payload: any)
+		if typeof(payload) ~= "table" then
+			return
+		end
+		if payload.themeName and BuiltInThemes[payload.themeName] then
+			self:ApplyTheme(payload.themeName)
+		end
+		local acc = deserializeColor(payload.accent)
+		if acc then
+			self.Theme.AccentColor = acc
+			self:ApplyTheme(self.Theme)
+		end
+		if typeof(payload.toggles) == "table" then
+			for k, val in pairs(payload.toggles) do
+				if self.Toggles[k] and self.Toggles[k].SetValue then
+					self.Toggles[k]:SetValue(val == true)
+				end
+			end
+		end
+		if typeof(payload.options) == "table" then
+			for k, val in pairs(payload.options) do
+				local opt = self.Options[k]
+				if opt and opt.SetValue then
+					if typeof(val) == "table" and val.__type == "Color3" then
+						local c = deserializeColor(val.rgb)
+						if c then
+							opt:SetValue(c)
+						end
+					else
+						opt:SetValue(val)
+					end
+				end
+			end
+		end
+	end
+
+	box:AddButton("Save Config", function()
+		local path = getPath(configInput.Value)
+		local encoded = HttpService:JSONEncode(buildPayload())
+		if hasFileApi() then
+			writefile(path, encoded)
+			self:Notify("Config Saved", "Saved to " .. path, 3)
+		else
+			self:Notify("File API Unavailable", "Executor does not support file writing.", 3)
+		end
+	end)
+
+	box:AddButton("Load Config", function()
+		local path = getPath(configInput.Value)
+		if hasFileApi() and isfile(path) then
+			local ok, decoded = pcall(function()
+				return HttpService:JSONDecode(readfile(path))
+			end)
+			if ok and decoded then
+				applyPayload(decoded)
+				self:Notify("Config Loaded", "Loaded " .. path, 3)
+			else
+				self:Notify("Load Failed", "Invalid JSON in config file.", 3)
+			end
+		else
+			self:Notify("Not Found", "Config file does not exist.", 3)
+		end
+	end)
+end
+
+return Library
